@@ -1,0 +1,171 @@
+<h2 data-i18n="fm.title">ESP32 File Manager</h2>
+
+<style>
+#fm { padding: 0; }
+#fm table { border-collapse: collapse; width: 100%; margin-top: 20px; }
+#fm td, #fm th { border: 1px solid #ccc; padding: 6px; }
+#fm button { padding: 6px 12px; margin-left: 10px; }
+</style>
+
+<div id="fm">
+
+<!-- Breadcrumb navigation -->
+<div id="breadcrumb"></div>
+
+<input type="file" id="file" multiple>
+<button onclick="upload()" data-i18n="fm.upload">Upload</button>
+<button onclick="delAll()" data-i18n="fm.delete_all">Delete all</button>
+
+<progress id="prog" value="0" max="100" style="display:none"></progress>
+<span id="progtext"></span>
+
+<table id="tbl"></table>
+
+</div>
+
+<script>
+var navPath = getUrlParam("path") || "/";
+
+function parsePath(path) {
+    if (path === "/") return [];
+    return path.split('/').filter(p => p !== '');
+}
+
+function getUrlParam(name) {
+    const params = new URLSearchParams(window.location.search);
+    return params.get(name);
+}
+
+function navigate(path) {
+    navPath = path;
+    load();
+}
+
+function load() {
+    let currentPath = navPath;
+
+    fetch('/fm/list?path=' + encodeURIComponent(currentPath))
+    .then(r => r.json())
+    .then(list => {
+        if (!Array.isArray(list)) return;
+
+        // Names are only ever set as text, never as HTML or inside an
+        // inline handler.
+        let parts = parsePath(currentPath);
+        let bread = document.createElement("div");
+        bread.style.marginBottom = "10px";
+        parts.forEach((part, idx) => {
+            if (idx > 0) bread.append("/");
+            bread.append(actionLink(part, () => navigate("/" + parts.slice(0, idx + 1).join("/"))));
+        });
+        document.getElementById("breadcrumb").replaceChildren(bread);
+
+        let head = document.createElement("tr");
+        ["fm.col_name", "fm.col_size", "fm.col_action"].forEach(key => {
+            let th = document.createElement("th");
+            th.textContent = t(key);
+            head.append(th);
+        });
+        document.getElementById("tbl").replaceChildren(head, ...list.map(f => fileRow(currentPath, f)));
+    });
+}
+
+function actionLink(text, action) {
+    let a = document.createElement("a");
+    a.href = "#";
+    a.textContent = text;
+    a.addEventListener("click", e => {
+        e.preventDefault();
+        action();
+    });
+    return a;
+}
+
+function fileRow(currentPath, f) {
+    // Address the entry by its full path, so sub-directories work.
+    let fullPath = (currentPath === "/" ? "/" : currentPath + "/") + f.name;
+
+    let row = document.createElement("tr");
+    row.insertCell().append(f.type === "dir" ? actionLink("/" + f.name, () => navigate(fullPath)) : f.name);
+    row.insertCell().textContent = f.size + t("fm.bytes");
+
+    let actions = row.insertCell();
+    if (f.type === "file") {
+        let dl = document.createElement("a");
+        dl.href = "/fm/download?file=" + encodeURIComponent(fullPath);
+        dl.textContent = t("fm.download");
+        actions.append(dl, " ");
+    }
+    actions.append(actionLink(t("fm.delete"), () => del(fullPath)));
+    return row;
+}
+
+async function upload() {
+    let files = document.getElementById("file").files;
+    if (!files.length) return;
+
+    let prog = document.getElementById("prog");
+    let progtext = document.getElementById("progtext");
+
+    prog.style.display = "inline-block";
+    prog.value = 0;
+    progtext.innerText = "0%";
+
+    for (let i = 0; i < files.length; i++) {
+        let f = files[i];
+
+        let fd = new FormData();
+        fd.append("file", f, f.name);
+
+        await new Promise((resolve, reject) => {
+            let xhr = new XMLHttpRequest();
+            xhr.open("POST", "/fm/upload");
+
+            xhr.upload.onprogress = function(e) {
+                if (e.lengthComputable) {
+                    let p = Math.round((e.loaded / e.total) * 100);
+                    prog.value = p;
+                    progtext.innerText = t("fm.progress_file")
+                        .replace("{i}", i + 1)
+                        .replace("{n}", files.length)
+                        .replace("{p}", p);
+                }
+            };
+
+            xhr.onload = function() {
+                if (xhr.status === 200) resolve();
+                else reject();
+            };
+
+            xhr.onerror = reject;
+            xhr.send(fd);
+        });
+    }
+
+    prog.value = 100;
+    progtext.innerText = t("fm.done");
+    load();
+}
+
+function del(name) {
+    fetch("/fm/delete?file=" + encodeURIComponent(name), { method: "POST" })
+    .then(() => load());
+}
+
+function delAll() {
+    if (!confirm(t("fm.confirm_delete_all").replace("{path}", navPath))) return;
+
+    fetch("/fm/deleteall?path=" + encodeURIComponent(navPath), { method: "POST" })
+    .then(r => {
+        if (!r.ok) throw new Error(r.status);
+        return r.json();
+    })
+    .then(res => {
+        if (res.failed > 0) alert(t("fm.err_delete_all_some").replace("{n}", res.failed));
+        load();
+    })
+    .catch(err => alert(t("fm.err_delete_all_failed") + err.message));
+}
+
+load();
+</script>
